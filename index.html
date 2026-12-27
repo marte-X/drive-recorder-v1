@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<!-- Drive recorder, version 1, 27 December 2026.
+     Records GPS readings and passenger marks on this phone only. It gives the
+     driver no speed, limit or alert. Nothing is uploaded: you save the file yourself.
+     Must be served over https (for example GitHub Pages), or phones refuse GPS. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Drive recorder</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex">
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{height:100%;-webkit-text-size-adjust:100%}
+body{min-height:100%;margin:0;background:#0E1112;color:#E9ECED;font:17px/1.45 -apple-system,system-ui,"Segoe UI",Roboto,sans-serif;padding:calc(18px + env(safe-area-inset-top)) calc(18px + env(safe-area-inset-right)) calc(18px + env(safe-area-inset-bottom)) calc(18px + env(safe-area-inset-left));touch-action:manipulation}
+main{max-width:560px;margin:auto;display:grid;gap:16px}
+h1{font-size:30px;line-height:1.1;margin:0}h2{font-size:19px;margin:6px 0 0}p{margin:0}
+label{display:grid;gap:6px;font-weight:600}
+input[type=text],select,textarea{width:100%;min-height:48px;padding:10px 12px;border:1px solid #6A757A;border-radius:10px;background:#1B2022;color:inherit;font:inherit}
+.tick{display:grid;grid-template-columns:28px minmax(0,1fr);gap:12px;align-items:start;font-weight:400}
+.tick input{width:26px;height:26px;margin:0;accent-color:#FFC400}
+button{min-height:56px;padding:8px 12px;border:1px solid #6A757A;border-radius:12px;background:#1B2022;color:inherit;font-family:inherit;font-weight:600;font-size:18px;line-height:1.2;cursor:pointer}
+button.go{background:#FFC400;color:#16181A;border-color:#FFC400}
+button.stop{background:#A3152A;color:#fff;border-color:#A3152A}
+button:disabled{opacity:.45}
+button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:3px solid #6FB1FF;outline-offset:2px}
+.marks{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.marks button{min-height:64px}
+.sign{border:5px solid #D22638;border-radius:16px;font-size:24px;font-weight:800}
+dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 16px;margin:0}dt{color:#B4BDC1}dd{margin:0;text-align:right;font-variant-numeric:tabular-nums}
+#msg{min-height:1.45em}.bad{color:#FFB27A}
+.old{display:grid;gap:8px;padding:12px 0;border-top:1px solid #3A4246}.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main id="setup">
+<h1>Drive recorder</h1>
+<p>Records GPS readings and what the passenger marks. The file stays on this phone until you save it.</p>
+<label for="trip">Trip name, without anyone's name<input id="trip" type="text" maxlength="40" value="Trip 1" autocomplete="off"></label>
+<label for="dir">Route and direction<input id="dir" type="text" maxlength="60" placeholder="Koforidua to Accra" autocomplete="off"></label>
+<label for="phone">Phone model<input id="phone" type="text" maxlength="40" placeholder="iPhone 13" autocomplete="off"></label>
+<label for="veh">Vehicle<select id="veh"><option>Private car</option><option>Taxi or trotro</option><option>Bus or coach</option><option>Goods vehicle, loaded</option><option>Goods vehicle, empty</option></select></label>
+<label class="tick" for="c1"><input id="c1" type="checkbox"><span>The driver and every passenger agree to this recording.</span></label>
+<label class="tick" for="c2"><input id="c2" type="checkbox"><span>A passenger will hold this phone. The driver won't look at it or touch it.</span></label>
+<dl aria-live="polite"><dt>GPS</dt><dd id="gps">Not checked</dd></dl>
+<button id="check" type="button">Check GPS</button>
+<button class="go" id="start" type="button" disabled>Start recording</button>
+<p id="why" class="bad"></p>
+<section id="olds" hidden><h2>Recordings on this phone</h2><div id="list"></div></section>
+</main>
+
+<main id="live" hidden>
+<h1 id="clock">Recording 0:00</h1>
+<dl><dt>Readings</dt><dd id="n">0</dd><dt>Reported accuracy</dt><dd id="acc">–</dd><dt>Age when received</dt><dd id="age">–</dd><dt>Longest gap</dt><dd id="gap">–</dd></dl>
+<p id="msg" aria-live="polite">Passenger: tap as you pass each one.</p>
+<h2>Speed signs</h2><div class="marks" id="signs"></div>
+<h2>Places and road</h2><div class="marks" id="places"></div>
+<button id="undo" type="button" disabled>Undo last mark</button>
+<button class="stop" id="stop" type="button">Stop recording</button>
+<p>Keep this page open and the screen on. A phone call or another app will leave a gap.</p>
+</main>
+
+<main id="done" hidden>
+<h1>Recording stopped</h1>
+<dl id="sum"></dl>
+<label for="notes">Notes: weather, traffic, anything unusual<textarea id="notes" rows="3" maxlength="500"></textarea></label>
+<button class="go" id="save" type="button">Save the file</button>
+<p id="saved" aria-live="polite">Choose "Save to Files", or send it to yourself.</p>
+<button id="again" type="button">Back to the start</button>
+</main>
+
+<script>
+{
+const $=i=>document.getElementById(i);
+const COLS=['type','label','fix_ms','recv_ms','recv_mono_ms','age_ms','lat','lon','acc_m','alt_m','alt_acc_m','speed_mps','heading_deg'];
+
+/* Storage: every row goes to the phone's database within 2 s, so a crash or a
+   closed tab loses almost nothing. */
+let db=null;
+const open_=()=>new Promise(r=>{try{const q=indexedDB.open('drive-recorder-v1',1);
+  q.onupgradeneeded=()=>{q.result.createObjectStore('trips',{keyPath:'id'});q.result.createObjectStore('rows',{autoIncrement:true}).createIndex('trip','t')};
+  q.onsuccess=()=>r(q.result);q.onerror=()=>r(null)}catch(e){r(null)}});
+const put=(store,items)=>new Promise(r=>{if(!db)return r(false);try{const x=db.transaction(store,'readwrite'),s=x.objectStore(store);items.forEach(i=>s.put(i));x.oncomplete=()=>r(true);x.onerror=x.onabort=()=>r(false)}catch(e){r(false)}});
+const all=(store,trip)=>new Promise(r=>{if(!db)return r([]);const s=db.transaction(store).objectStore(store),q=trip?s.index('trip').getAll(trip):s.getAll();q.onsuccess=()=>r(q.result);q.onerror=()=>r([])});
+const wipe=id=>new Promise(r=>{const x=db.transaction(['trips','rows'],'readwrite');x.objectStore('trips').delete(id);const c=x.objectStore('rows').index('trip').openCursor(IDBKeyRange.only(id));c.onsuccess=()=>{const k=c.result;if(k){k.delete();k.continue()}};x.oncomplete=r;x.onerror=r});
+
+let trip=null,rows=[],queue=[],watch=null,t0=0,lastRecv=0,lastFix=null,nFix=0,maxGap=0,marks=[],lock=null,file=null,okStore=true;
+const num=(v,d)=>v===null||v===undefined||Number.isNaN(v)?'':Number(v).toFixed(d);
+function add(type,label,p){
+  const c=p?p.coords:null,recv=Date.now();
+  const r=[type,label||'',p?Math.round(p.timestamp):'',recv,performance.now().toFixed(1),p?Math.round(recv-p.timestamp):'',
+    c?num(c.latitude,7):'',c?num(c.longitude,7):'',c?num(c.accuracy,1):'',c?num(c.altitude,1):'',c?num(c.altitudeAccuracy,1):'',c?num(c.speed,3):'',c?num(c.heading,1):''];
+  rows.push(r);queue.push({t:trip.id,r});return recv}
+async function flush(){if(!queue.length)return;const q=queue;queue=[];if(!await put('rows',q)&&okStore){okStore=false;tell('This phone is not keeping a backup. Do not close the page before saving.',1)}}
+function tell(t,bad){$('msg').textContent=t;$('msg').className=bad?'bad':''}
+function show(id){['setup','live','done'].forEach(s=>$(s).hidden=s!==id);scrollTo(0,0)}
+const OPT={enableHighAccuracy:true,maximumAge:0,timeout:20000};
+const reason=e=>e.code===1?'Location is turned off for this page. On iPhone: Settings, Privacy & Security, Location Services, Safari Websites, then allow it with Precise Location on.':e.code===2?'No position yet. Go outside, away from buildings.':'GPS is taking too long. Go outside and try again.';
+
+let gpsOk=false;
+function ready(){const a=$('c1').checked,b=$('c2').checked;$('start').disabled=!(a&&b&&gpsOk);$('why').textContent=!gpsOk?'':!(a&&b)?'Tick both boxes to start.':''}
+$('c1').onchange=$('c2').onchange=ready;
+$('check').onclick=()=>{
+  if(!('geolocation' in navigator)||!isSecureContext){$('gps').textContent='Not available';$('why').textContent='Open this page from its https address, not as a file.';return}
+  $('gps').textContent='Checking…';$('check').disabled=true;let best=1e9,w=0;
+  const end=()=>{navigator.geolocation.clearWatch(w);clearTimeout(tm);$('check').disabled=false;gpsOk=best<1e9;
+    if(gpsOk)$('gps').textContent=(best<=20?'Ready':'Weak')+', within '+Math.round(best)+' m';ready();
+    if(gpsOk&&best>20)$('why').textContent='Accuracy is poor. Wait outside for a minute and check again. Also make sure Precise Location is on.'};
+  const tm=setTimeout(end,15000);
+  w=navigator.geolocation.watchPosition(p=>{best=Math.min(best,p.coords.accuracy);$('gps').textContent='Within '+Math.round(best)+' m…';if(best<=10)end()},e=>{end();if(!gpsOk){$('gps').textContent='Not working';$('why').textContent=reason(e)}},OPT)};
+
+async function awake(){try{lock=await navigator.wakeLock.request('screen')}catch(e){if(trip)tell('Set Auto-Lock to Never, because this phone may turn its screen off.',1)}}
+function onFix(p){
+  if(!trip)return;
+  const recv=add('fix','',p);
+  if(lastFix!==p.timestamp){nFix++;if(lastRecv){maxGap=Math.max(maxGap,recv-lastRecv)}lastRecv=recv;lastFix=p.timestamp}
+  $('n').textContent=nFix;$('acc').textContent=Math.round(p.coords.accuracy)+' m';$('age').textContent=((recv-p.timestamp)/1000).toFixed(1)+' s';$('gap').textContent=(maxGap/1000).toFixed(1)+' s'}
+$('start').onclick=async()=>{
+  const v=i=>$(i).value.trim();
+  trip={id:'t'+Date.now(),name:v('trip')||'Trip',dir:v('dir'),phone:v('phone'),veh:$('veh').value,start:Date.now()};
+  rows=[];queue=[];marks=[];nFix=0;maxGap=0;lastRecv=0;lastFix=null;t0=Date.now();
+  add('meta','recorder=drive-recorder-v1');add('meta','trip='+trip.name);add('meta','route='+trip.dir);add('meta','phone='+trip.phone);add('meta','vehicle='+trip.veh);add('meta','browser='+navigator.userAgent);add('meta','consent=confirmed on screen');
+  await put('trips',[trip]);show('live');tell('Passenger: tap as you pass each one.');$('undo').disabled=true;$('n').textContent='0';['acc','age','gap'].forEach(i=>$(i).textContent='–');
+  awake();watch=navigator.geolocation.watchPosition(onFix,e=>{add('error','code='+e.code);if(e.code===1)tell(reason(e),1);else tell('Waiting for GPS…',1)},OPT)};
+
+setInterval(()=>{if(!trip||$('live').hidden)return;flush();const s=Math.floor((Date.now()-t0)/1000);$('clock').textContent='Recording '+Math.floor(s/60)+':'+String(s%60).padStart(2,'0');
+  if(lastRecv&&Date.now()-lastRecv>5000)tell('No GPS reading for '+Math.round((Date.now()-lastRecv)/1000)+' s.',1);else if(/^No GPS reading/.test($('msg').textContent))tell('GPS is back.')},1000);
+document.addEventListener('visibilitychange',()=>{if(!trip||$('live').hidden)return;add('page',document.hidden?'hidden':'visible');flush();if(!document.hidden)awake()});
+addEventListener('pagehide',()=>{if(trip)flush()});
+
+function mark(l){const r=add('mark',l);marks.push(l);$('undo').disabled=false;tell('Marked: '+l+', '+new Date(r).toLocaleTimeString());flush()}
+const btn=(box,l,c)=>{const b=document.createElement('button');b.type='button';b.textContent=l;if(c){b.className=c;b.setAttribute('aria-label',l+' sign')}b.onclick=()=>mark(c?l+' sign':l);$(box).append(b)};
+['30','50','80','90','100','Other'].forEach(l=>btn('signs',l,'sign'));
+['School','Market','Town starts','Town ends','Junction','Fork','Roadworks','Clinic','Something else'].forEach(l=>btn('places',l));
+$('undo').onclick=()=>{const l=marks.pop();if(!l)return;add('undo',l);tell('Removed: '+l);$('undo').disabled=!marks.length;flush()};
+
+let armed=0;
+$('stop').onclick=async()=>{
+  if(Date.now()-armed>4000){armed=Date.now();$('stop').textContent='Tap again to stop';setTimeout(()=>{$('stop').textContent='Stop recording'},4000);return}
+  armed=0;$('stop').textContent='Stop recording';navigator.geolocation.clearWatch(watch);add('meta','stopped=yes');await flush();try{lock&&lock.release()}catch(e){}
+  finish(rows,trip)};
+
+const csv=(rs,note)=>{const q=v=>{v=String(v);if(/^[=+@]/.test(v))v="'"+v;return /[",\n\r]/.test(v)?'"'+v.replace(/"/g,'""').replace(/[\r\n]+/g,' ')+'"':v};
+  const out=rs.slice();if(note)out.push(['meta','notes='+note].concat(Array(11).fill('')));return COLS.join(',')+'\n'+out.map(r=>r.map(q).join(',')).join('\n')+'\n'};
+let cur=null;
+function finish(rs,tr){
+  cur={rs,tr};const f=rs.filter(r=>r[0]==='fix'),m=rs.filter(r=>r[0]==='mark').length-rs.filter(r=>r[0]==='undo').length,span=f.length?(f[f.length-1][3]-f[0][3])/60000:0;
+  $('sum').replaceChildren(...[['Trip',tr.name],['GPS readings',f.length],['Length',span.toFixed(1)+' min'],['Marks',m]].flatMap(([a,b])=>{const t=document.createElement('dt'),d=document.createElement('dd');t.textContent=a;d.textContent=b;return[t,d]}));
+  $('notes').value='';$('saved').textContent='Choose "Save to Files", or send it to yourself.';make();show('done')}
+function make(){const d=new Date(cur.tr.start),p=n=>String(n).padStart(2,'0'),nm=cur.tr.name.replace(/[^A-Za-z0-9]+/g,'-').replace(/^-|-$/g,'')||'trip';
+  file=new File([csv(cur.rs,$('notes').value.trim())],`drive_${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}_${nm}.csv`,{type:'text/csv'})}
+$('notes').oninput=make;
+$('save').onclick=async()=>{
+  if(navigator.canShare&&navigator.canShare({files:[file]})&&/iPhone|iPad|Android/.test(navigator.userAgent)){
+    try{await navigator.share({files:[file]});$('saved').textContent='Shared. Check that the file arrived before you delete the recording here.';return}catch(e){if(e.name==='AbortError'){$('saved').textContent='Not saved yet. The recording is still on this phone.';return}}}
+  const a=document.createElement('a'),u=URL.createObjectURL(file);a.href=u;a.download=file.name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),60000);$('saved').textContent='Saved to your downloads as '+file.name};
+$('again').onclick=()=>{trip=null;show('setup');olds()};
+
+async function olds(){
+  const ts=await all('trips');$('olds').hidden=!ts.length;
+  $('list').replaceChildren(...ts.sort((a,b)=>b.start-a.start).map(t=>{
+    const d=document.createElement('div'),p=document.createElement('p'),w=document.createElement('div'),o=document.createElement('button'),x=document.createElement('button');
+    d.className='old';w.className='two';p.textContent=t.name+', '+new Date(t.start).toLocaleString();o.type=x.type='button';o.textContent='Open';x.textContent='Delete';
+    o.onclick=async()=>{const rs=(await all('rows',t.id)).map(q=>q.r);finish(rs,t)};
+    let arm=0;x.onclick=async()=>{if(Date.now()-arm>4000){arm=Date.now();x.textContent='Tap again to delete';setTimeout(()=>{x.textContent='Delete'},4000);return}await wipe(t.id);olds()};
+    w.append(o,x);d.append(p,w);return d}))}
+open_().then(d=>{db=d;olds();try{navigator.storage&&navigator.storage.persist&&navigator.storage.persist()}catch(e){}});
+}
+</script>
+</body>
+</html>
